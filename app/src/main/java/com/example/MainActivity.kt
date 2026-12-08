@@ -17,6 +17,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -69,7 +77,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -80,8 +95,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.GhostBrowseTheme
+import com.example.vault.GmailLoginGateScreen
+import com.example.vault.HiddenNotesScreen
+import com.example.vault.PinVaultManager
+import com.example.vault.VaultPasswordGateDialog
+import com.google.firebase.auth.FirebaseAuth
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,7 +115,7 @@ class MainActivity : ComponentActivity() {
         wipeAllBrowserData(applicationContext, webView = null)
         setContent {
             GhostBrowseTheme {
-                ZeroHistoryBrowserScreen()
+                GhostBrowseRoot()
             }
         }
     }
@@ -98,6 +123,71 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         wipeAllBrowserData(applicationContext, webView = null)
         super.onDestroy()
+    }
+}
+
+@Composable
+private fun GhostBrowseRoot() {
+    val context = LocalContext.current
+    val pinVaultManager = remember(context) { PinVaultManager(context) }
+    val hasPinSet by pinVaultManager.hasPinSetFlow.collectAsStateWithLifecycle(initialValue = null)
+
+    var showPinGate by remember { mutableStateOf(false) }
+    var isVaultUnlocked by remember { mutableStateOf(false) }
+
+    var currentUser by remember { mutableStateOf(FirebaseAuth.getInstance().currentUser) }
+    DisposableEffect(Unit) {
+        val auth = FirebaseAuth.getInstance()
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    if (isVaultUnlocked) {
+        val user = currentUser
+        if (user == null) {
+            GmailLoginGateScreen(
+                onAuthSuccess = {
+                    currentUser = FirebaseAuth.getInstance().currentUser
+                },
+                onExitToBrowser = {
+                    isVaultUnlocked = false
+                }
+            )
+        } else {
+            key(user.uid) {
+                HiddenNotesScreen(
+                    user = user,
+                    pinVaultManager = pinVaultManager,
+                    onLockAndExitToBrowser = {
+                        isVaultUnlocked = false
+                    }
+                )
+            }
+        }
+    } else {
+        ZeroHistoryBrowserScreen(
+            onEarthSecretTriggered = {
+                showPinGate = true
+            }
+        )
+    }
+
+    val pinInitialized = hasPinSet
+    if (showPinGate && pinInitialized != null) {
+        VaultPasswordGateDialog(
+            hasPinSet = pinInitialized,
+            pinVaultManager = pinVaultManager,
+            onUnlocked = {
+                showPinGate = false
+                isVaultUnlocked = true
+            },
+            onDismiss = {
+                showPinGate = false
+            }
+        )
     }
 }
 
@@ -140,9 +230,14 @@ private fun resolveInputToUrl(rawInput: String): String {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun ZeroHistoryBrowserScreen() {
+fun ZeroHistoryBrowserScreen(
+    onEarthSecretTriggered: () -> Unit = {}
+) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+
+    var earthTapCount by remember { mutableIntStateOf(0) }
+    var lastEarthTapAt by remember { mutableLongStateOf(0L) }
 
     var urlInput by remember { mutableStateOf("") }
     var activeUrl by remember { mutableStateOf<String?>(null) }
@@ -467,20 +562,19 @@ fun ZeroHistoryBrowserScreen() {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            shape = CircleShape,
-                            modifier = Modifier.size(72.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Public,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(36.dp)
-                                )
+                        AnimatedEarthEmblem(
+                            onTap = {
+                                val now = System.currentTimeMillis()
+                                val nextCount = if (now - lastEarthTapAt > 2500L) 1 else earthTapCount + 1
+                                lastEarthTapAt = now
+                                if (nextCount >= 6) {
+                                    earthTapCount = 0
+                                    onEarthSecretTriggered()
+                                } else {
+                                    earthTapCount = nextCount
+                                }
                             }
-                        }
+                        )
                         Text(
                             text = "GhostBrowse",
                             style = MaterialTheme.typography.headlineMedium,
@@ -503,3 +597,124 @@ fun ZeroHistoryBrowserScreen() {
         }
     }
 }
+
+@Composable
+private fun AnimatedEarthEmblem(onTap: () -> Unit) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val transition = rememberInfiniteTransition(label = "earth_emblem_anim")
+    val tapInteractionSource = remember { MutableInteractionSource() }
+
+    val orbitAngle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbit_angle"
+    )
+    val globeRotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "globe_rotation"
+    )
+    val pulseScale by transition.animateFloat(
+        initialValue = 0.93f,
+        targetValue = 1.07f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_scale"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(104.dp)
+            .clickable(
+                interactionSource = tapInteractionSource,
+                indication = null,
+                onClick = onTap
+            )
+            .testTag("animated_earth_icon"),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val outerRadius = size.minDimension * 0.44f
+
+            // Soft breathing radial glow
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primaryColor.copy(alpha = 0.24f * pulseScale),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = size.minDimension * 0.5f
+                ),
+                radius = size.minDimension * 0.5f,
+                center = center
+            )
+
+            // Subtle static track ring
+            drawCircle(
+                color = primaryColor.copy(alpha = 0.16f),
+                radius = outerRadius,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+
+            // Rotating glowing orbital arc
+            val arcDiameter = outerRadius * 2f
+            drawArc(
+                color = primaryColor,
+                startAngle = orbitAngle,
+                sweepAngle = 110f,
+                useCenter = false,
+                topLeft = Offset(center.x - outerRadius, center.y - outerRadius),
+                size = Size(arcDiameter, arcDiameter),
+                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            // Orbiting dot
+            val rad = Math.toRadians((orbitAngle + 110f).toDouble())
+            val dotX = center.x + (outerRadius * kotlin.math.cos(rad)).toFloat()
+            val dotY = center.y + (outerRadius * kotlin.math.sin(rad)).toFloat()
+            drawCircle(
+                color = Color.White,
+                radius = 4.dp.toPx(),
+                center = Offset(dotX, dotY)
+            )
+        }
+
+        Surface(
+            color = primaryColor.copy(alpha = 0.15f),
+            shape = CircleShape,
+            modifier = Modifier
+                .size(66.dp)
+                .graphicsLayer {
+                    scaleX = pulseScale
+                    scaleY = pulseScale
+                }
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Public,
+                    contentDescription = "Animated Earth icon",
+                    tint = primaryColor,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .graphicsLayer {
+                            rotationZ = globeRotation
+                        }
+                )
+            }
+        }
+    }
+}
+
