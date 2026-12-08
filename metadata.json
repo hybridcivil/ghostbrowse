@@ -1,0 +1,6 @@
+{
+  "name": "GhostBrowse",
+  "description": "Minimalist zero-history private web browser.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
